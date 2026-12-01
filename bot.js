@@ -5,6 +5,11 @@ import { chromium, devices } from 'playwright';
 const SOURCE_CONFIG = {
   targetUrl: process.env.TARGET_URL || 'https://vsc9.vip/',
   liveJsonUrl: process.env.LIVE_JSON_URL || '',
+  proxyServer: process.env.PROXY_SERVER || '',
+  proxyUsername: process.env.PROXY_USERNAME || '',
+  proxyPassword: process.env.PROXY_PASSWORD || '',
+  preserveExistingOnEmpty:
+    (process.env.PRESERVE_EXISTING_ON_EMPTY || 'true').toLowerCase() !== 'false',
   maxMatchesToVisit: Number(process.env.MAX_MATCHES || 25),
   maxTotalRuntimeMs: Number(process.env.MAX_RUNTIME_MS || 180000),
   gotoTimeoutMs: Number(process.env.GOTO_TIMEOUT_MS || 20000),
@@ -301,6 +306,12 @@ function buildM3uContent(entries, fallbackUserAgent) {
   return `${lines.join('\n')}\n`;
 }
 
+function isBlockedOrForbiddenDiag(diag) {
+  if (!diag) return false;
+  const combined = `${diag.title || ''} ${diag.bodySnippet || ''}`.toLowerCase();
+  return combined.includes('403 forbidden') || combined.includes('access denied') || combined.includes('just a moment');
+}
+
 async function fetchJsonReliably(context, page, url, refererUrl) {
   if (!url) return null;
   try {
@@ -448,6 +459,19 @@ async function extractMatchesFromDom(page, baseUrl) {
   return matches;
 }
 
+async function readExistingPlaylistIfAny(filePath) {
+  try {
+    const raw = await fs.readFile(filePath, 'utf8');
+    const hasStream = raw.split(/\r?\n/).some((line) => {
+      const trimmed = line.trim();
+      return trimmed && !trimmed.startsWith('#');
+    });
+    return { raw, hasStream };
+  } catch {
+    return { raw: '', hasStream: false };
+  }
+}
+
 async function main() {
   const startTime = Date.now();
   const isDeadlineReached = () => Date.now() - startTime >= SOURCE_CONFIG.maxTotalRuntimeMs;
@@ -472,7 +496,17 @@ async function main() {
   let activeMatchMeta = null;
   let apiMatchPayload = null;
 
-  const browser = await chromium.launch({ headless: true });
+  const launchOptions = { headless: true };
+  if (SOURCE_CONFIG.proxyServer) {
+    launchOptions.proxy = {
+      server: SOURCE_CONFIG.proxyServer,
+      ...(SOURCE_CONFIG.proxyUsername ? { username: SOURCE_CONFIG.proxyUsername } : {}),
+      ...(SOURCE_CONFIG.proxyPassword ? { password: SOURCE_CONFIG.proxyPassword } : {}),
+    };
+    log('INFO', `Đang sử dụng proxy: ${SOURCE_CONFIG.proxyServer}`);
+  }
+
+  const browser = await chromium.launch(launchOptions);
   const context = await browser.newContext({ ...deviceConfig, ignoreHTTPSErrors: true });
 
   await context.route('**/*', (route) => {
@@ -583,6 +617,7 @@ async function main() {
   }
 
   let diag = null;
+  let blockedBy403 = false;
 
   try {
     log('INFO', 'Đang mở trang chủ...');
@@ -606,6 +641,10 @@ async function main() {
       if (diag.sampleHrefs.length > 0) {
         log('DIAG_HREFS', `Sample hrefs: ${diag.sampleHrefs.join(' , ')}`);
       }
+      if (isBlockedOrForbiddenDiag(diag)) {
+        blockedBy403 = true;
+        log('WARN', 'Trang nguồn đang chặn truy cập (403/chặn IP datacenter GitHub Actions).');
+      }
     }
 
     if (SOURCE_CONFIG.liveJsonUrl && !apiMatchPayload) {
@@ -622,7 +661,7 @@ async function main() {
     }
 
     let matches = apiMatchPayload ? buildMatchListFromApi(apiMatchPayload, SOURCE_CONFIG.targetUrl) : [];
-    if (matches.length === 0) {
+    if (matches.length === 0 && !blockedBy403) {
       log('INFO', 'Quét danh sách trận trực tiếp từ DOM trang chủ...');
       matches = await extractMatchesFromDom(page, SOURCE_CONFIG.targetUrl);
     }
@@ -700,11 +739,26 @@ async function main() {
   const outputDir = path.resolve('output');
   await fs.mkdir(outputDir, { recursive: true });
 
+  const rootPlaylistPath = path.resolve('matches.m3u');
+  const existingPlaylist = await readExistingPlaylistIfAny(rootPlaylistPath);
+
+  let m3uContent = buildM3uContent(playlistEntries, deviceConfig.userAgent);
+  let preservedExistingPlaylist = false;
+
+  if (playlistEntries.length === 0 && SOURCE_CONFIG.preserveExistingOnEmpty && existingPlaylist.hasStream) {
+    m3uContent = existingPlaylist.raw.endsWith('\n') ? existingPlaylist.raw : `${existingPlaylist.raw}\n`;
+    preservedExistingPlaylist = true;
+    log('WARN', 'Không bắt được luồng mới (có thể do 403/chặn IP), giữ nguyên nội dung matches.m3u hiện có.');
+  }
+
   const resultPayload = {
     generatedAt: new Date().toISOString(),
     elapsedMs: Date.now() - startTime,
     targetUrl: SOURCE_CONFIG.targetUrl,
     liveJsonUrl: SOURCE_CONFIG.liveJsonUrl || null,
+    proxyConfigured: Boolean(SOURCE_CONFIG.proxyServer),
+    blockedBy403,
+    preservedExistingPlaylist,
     onlyM3u8InPlaylist: SOURCE_CONFIG.onlyM3u8InPlaylist,
     diagnostics: diag,
     scannedCount: scannedMatchesLog.length,
@@ -718,10 +772,9 @@ async function main() {
     entries: playlistEntries,
   };
 
-  const m3uContent = buildM3uContent(playlistEntries, deviceConfig.userAgent);
   await fs.writeFile(path.join(outputDir, 'result.json'), JSON.stringify(resultPayload, null, 2), 'utf8');
   await fs.writeFile(path.join(outputDir, 'matches.m3u'), m3uContent, 'utf8');
-  await fs.writeFile(path.resolve('matches.m3u'), m3uContent, 'utf8');
+  await fs.writeFile(rootPlaylistPath, m3uContent, 'utf8');
 
   log('INFO', 'Đã ghi xong output/result.json, output/matches.m3u và matches.m3u.');
 }
