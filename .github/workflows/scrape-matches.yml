@@ -30,8 +30,14 @@ jobs:
       - name: Run bot
         env:
           TARGET_URL: 'https://vsc9.vip/'
-          MAX_MATCHES: '25'
+          LIVE_JSON_URL: ${{ secrets.LIVE_JSON_URL }}
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_USERNAME: ${{ secrets.PROXY_USERNAME }}
+          PROXY_PASSWORD: ${{ secrets.PROXY_PASSWORD }}
+          PRESERVE_EXISTING_ON_EMPTY: 'true'
           ONLY_M3U8: 'true'
+          GROUP_TITLE: 'Giờ Vàng TV'
+          MAX_MATCHES: '25'
         run: node bot.js
 
       - name: Commit and push matches.m3u to repo
