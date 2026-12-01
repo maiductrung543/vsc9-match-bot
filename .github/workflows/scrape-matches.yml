@@ -1,0 +1,66 @@
+name: Scrape VSC9 Match Links
+
+on:
+  schedule:
+    - cron: '*/20 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run bot
+        env:
+          TARGET_URL: 'https://vsc9.vip/'
+          MAX_MATCHES: '25'
+          ONLY_M3U8: 'true'
+        run: node bot.js
+
+      - name: Commit and push matches.m3u to repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add matches.m3u
+          if git diff --staged --quiet; then
+            echo "matches.m3u không có thay đổi mới."
+            exit 0
+          fi
+
+          git commit -m "Update matches.m3u"
+
+          if ! git pull --rebase --autostash origin main; then
+            git rebase --abort || true
+            git fetch origin main
+            git checkout -B main origin/main
+            git checkout --theirs matches.m3u 2>/dev/null || true
+            git add matches.m3u
+            git commit -m "Update matches.m3u" --allow-empty
+          fi
+
+          git push origin main
+
+      - name: Upload result artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: match-streams
+          path: output/
+          if-no-files-found: warn
