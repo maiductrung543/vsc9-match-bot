@@ -1,8 +1,10 @@
+import { pathToFileURL } from "node:url";
+
 const TARGET_URL = (process.env.TARGET_URL || "https://vsc9.vip").replace(/\/+$/, "");
 const LIVE_JSON_URL = (process.env.LIVE_JSON_URL || "").trim();
 const PROXY_SERVER = (process.env.PROXY_SERVER || "").trim();
 
-const CANDIDATE_JSON_PATHS = [
+export const CANDIDATE_JSON_PATHS = [
   "/live.json",
   "/api/live.json",
   "/api/matches.json",
@@ -15,7 +17,7 @@ const CANDIDATE_JSON_PATHS = [
   "/static/live.json",
 ];
 
-async function probeJsonEndpoints(baseUrl = TARGET_URL, extraPaths = []) {
+export async function probeJsonEndpoints(baseUrl = TARGET_URL, extraPaths = []) {
   const paths = [...new Set([...CANDIDATE_JSON_PATHS, ...extraPaths])];
   const headers = {
     "User-Agent":
@@ -63,7 +65,7 @@ async function probeJsonEndpoints(baseUrl = TARGET_URL, extraPaths = []) {
   return validEndpoints;
 }
 
-async function resolveJsonSource() {
+export async function resolveJsonSource() {
   if (LIVE_JSON_URL) {
     console.log(`[JSON_SOURCE] Dùng LIVE_JSON_URL từ cấu hình: ${LIVE_JSON_URL}`);
     return LIVE_JSON_URL;
@@ -81,7 +83,6 @@ async function resolveJsonSource() {
   return "";
 }
 
-// Ví dụ gọi trong luồng chính của bot.js:
 async function runBot() {
   const jsonUrl = await resolveJsonSource();
   if (!jsonUrl) {
@@ -92,15 +93,13 @@ async function runBot() {
   // Tiếp tục xử lý dữ liệu JSON tại jsonUrl trong bot.js của bạn tại đây
 }
 
-if (require.main === module) {
+const isMainModule =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isMainModule) {
   runBot().catch((err) => {
     console.error("[BOT_ERR]", err);
     process.exitCode = 1;
   });
 }
-
-module.exports = {
-  probeJsonEndpoints,
-  resolveJsonSource,
-  CANDIDATE_JSON_PATHS,
-};
